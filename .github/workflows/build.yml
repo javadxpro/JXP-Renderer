@@ -1,0 +1,134 @@
+name: Build JXP-Renderer
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------- tests
+  host-tests:
+    name: Host tests (shim + config)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential python3 zip
+
+      - name: Regenerate trampolines + export map
+        run: |
+          bash scripts/gen-trampolines.sh
+          python3 native/tools/gen_exports_map.py native/shim_exports.map
+
+      - name: Fail if generated files are stale
+        run: |
+          git diff --exit-code native/src/shim/gen_egl.inc native/src/shim/gen_vulkan.inc native/shim_exports.map \
+            || { echo "::error::generated files are out of date — run scripts/gen-trampolines.sh and commit"; exit 1; }
+
+      - name: Build + run host test suite
+        run: make -C native/tests check
+
+      - name: Compile manager daemon (host) + protocol smoke test
+        run: |
+          set -e
+          mkdir -p /tmp/jxp/mod/jxp /tmp/jxp/state
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Inative/include -Inative/src/common -Inative/src/mgr \
+            -DJXP_MODULE_DIR='"/tmp/jxp/mod"' \
+            -DJXP_STATE_DIR_OVERRIDE='"/tmp/jxp/state"' \
+            native/src/mgr/jxp-mgr.c native/src/common/json.c native/src/common/config.c \
+            -o /tmp/jxp/jxp-mgr
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Inative/include \
+            native/src/mgr/jxp-ctl.c -o /tmp/jxp/jxp-ctl
+          JXP_NO_INJECT=1 /tmp/jxp/jxp-mgr >/tmp/jxp/mgr.log 2>&1 &
+          sleep 1
+          test "$(/tmp/jxp/jxp-ctl PING)" = "PONG"
+          /tmp/jxp/jxp-ctl ENABLE com.example.game | grep -q OK
+          /tmp/jxp/jxp-ctl SCALE com.example.game 0.7 | grep -q OK
+          /tmp/jxp/jxp-ctl FPS com.example.game 90 | grep -q OK
+          /tmp/jxp/jxp-ctl SHARPEN com.example.game 0.4 | grep -q OK
+          /tmp/jxp/jxp-ctl STATUS | grep -q com.example.game
+          /tmp/jxp/jxp-ctl GET | python3 -c "import sys,json; c=json.load(sys.stdin); t=c['targets']['com.example.game']; assert t['frame_pacing']['target_fps']==90; assert abs(t['resolution_scale']['scale']-0.7)<1e-6; assert abs(t['postfx']['sharpen']-0.4)<1e-6; print('daemon protocol OK')"
+          kill %1 || true
+
+      - name: PHP syntax check (WebUI backend)
+        run: |
+          sudo apt-get install -y --no-install-recommends php-cli
+          php -l module/webroot/backend.php
+
+      - name: Shell script syntax check
+        run: |
+          for f in module/*.sh module/bin/* scripts/*.sh; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sh|*/jxp) bash -n "$f" && echo "ok $f" ;; esac
+          done
+
+  # ------------------------------------------------------------- ndk build
+  build-module:
+    name: Build Magisk module (arm64 + arm)
+    needs: host-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK (required by sdkmanager)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK + NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          set -e
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip python3
+
+      - name: Build module
+        run: bash scripts/build.sh
+
+      - name: Verify artefacts
+        run: |
+          set -e
+          ls -l module/system/lib64/ module/system/lib/ module/bin/
+          for f in module/system/lib64/libjxp_renderer.so module/system/lib/libjxp_renderer.so \
+                   module/bin/jxp-mgr module/bin/jxp-ctl; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          echo "--- shim exports (arm64) ---"
+          nm -D --defined-only module/system/lib64/libjxp_renderer.so | wc -l
+          for s in eglSwapBuffers eglCreateWindowSurface eglGetProcAddress vkCreateInstance vkGetDeviceProcAddr vkQueuePresentKHR; do
+            nm -D --defined-only module/system/lib64/libjxp_renderer.so | grep -q " $s\$" \
+              || { echo "::error::missing export $s"; exit 1; }
+          done
+          echo "all required entry points exported"
+          echo "--- ELF machine types ---"
+          readelf -h module/system/lib64/libjxp_renderer.so | grep -E 'Class|Machine'
+          readelf -h module/system/lib/libjxp_renderer.so   | grep -E 'Class|Machine'
+
+      - name: Upload module zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: JXP-Renderer-module
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

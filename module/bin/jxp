@@ -1,0 +1,78 @@
+#!/system/bin/sh
+# jxp — JXP-Renderer command line interface (root).
+#
+#   jxp status                     daemon + module state
+#   jxp enable  <pkg>              add a target and inject the shim
+#   jxp disable <pkg>              turn the target off (config only)
+#   jxp fps     <pkg> <n>          frame pacing target (e.g. 60, 90, 120)
+#   jxp scale   <pkg> <0.25-1.0>   internal resolution scale (e.g. 0.75)
+#   jxp sharpen <pkg> <0.0-1.0>    experimental sharpening strength
+#   jxp reset   <pkg>              drop all settings for a package
+#   jxp packages                   list installed packages
+#   jxp config                     dump the full config JSON
+#   jxp on|off                     global master switch
+#   jxp inject <pkg>               (re)inject the shim
+#   jxp remove <pkg>               remove the shim from a package
+#   jxp log [n]                    daemon log
+#   jxp service start|stop|restart manage the daemon
+#
+# Resolve MODDIR robustly (works for absolute, relative and PATH invocation).
+_jxp_env="${0%/*}/jxp-env.sh"
+if [ -f "$_jxp_env" ]; then
+    JXP_SELF="$0"; . "$_jxp_env"
+else
+    _jxp_found="$(command -v "$0" 2>/dev/null)"
+    case "$_jxp_found" in
+        */*) _jxp_dir="${_jxp_found%/*}" ;;
+        *)   _jxp_dir="$(pwd)" ;;
+    esac
+    case "$_jxp_dir" in */bin) _jxp_dir="${_jxp_dir%/bin}" ;; esac
+    MODDIR="$(cd "$_jxp_dir" 2>/dev/null && pwd || echo "$_jxp_dir")"
+    JXP_LOG_DIR="${JXP_LOG_DIR:-/data/local/tmp/jxp_renderer}"
+    JXP_DAEMON_LOG="$JXP_LOG_DIR/daemon.log"
+    JXP_INJECT_LOG="$JXP_LOG_DIR/inject.log"
+    JXP_SERVICE_LOG="$JXP_LOG_DIR/service.log"
+    JXP_CONFIG="$JXP_LOG_DIR/config.json"
+    JXP_CTL="$MODDIR/bin/jxp-ctl"
+    JXP_MGR="$MODDIR/bin/jxp-mgr"
+    JXP_INJECT="$MODDIR/bin/jxp-inject.sh"
+    JXP_SERVICE="$MODDIR/bin/jxp-service.sh"
+    export MODDIR JXP_LOG_DIR JXP_CONFIG JXP_DAEMON_LOG JXP_INJECT_LOG JXP_SERVICE_LOG
+    export JXP_CTL JXP_MGR JXP_INJECT JXP_SERVICE
+fi
+CTL="${JXP_CTL:-$MODDIR/bin/jxp-ctl}"
+SVC="${JXP_SERVICE:-$MODDIR/bin/jxp-service.sh}"
+INJ="${JXP_INJECT:-$MODDIR/bin/jxp-inject.sh}"
+DLOG="${JXP_DAEMON_LOG:-/data/local/tmp/jxp_renderer/daemon.log}"
+
+[ -x "$CTL" ] || chmod 0755 "$CTL" 2>/dev/null
+
+ensure_daemon() {
+  if ! "$CTL" PING >/dev/null 2>&1; then
+    sh "$SVC" start >/dev/null 2>&1
+    sleep 0.4
+  fi
+}
+
+cmd="$1"; shift 2>/dev/null
+
+case "$cmd" in
+  ""|help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  status)   ensure_daemon; sh "$SVC" status; "$CTL" STATUS ;;
+  enable)   ensure_daemon; "$CTL" ENABLE "$1" ;;
+  disable)  ensure_daemon; "$CTL" DISABLE "$1" ;;
+  fps)      ensure_daemon; "$CTL" FPS "$1" "$2" ;;
+  scale)    ensure_daemon; "$CTL" SCALE "$1" "$2" ;;
+  sharpen)  ensure_daemon; "$CTL" SHARPEN "$1" "$2" ;;
+  reset)    ensure_daemon; "$CTL" RESET "$1" ;;
+  packages) ensure_daemon; "$CTL" PKGS ;;
+  config)   ensure_daemon; "$CTL" GET ;;
+  on)       ensure_daemon; "$CTL" GLOBAL 1 ;;
+  off)      ensure_daemon; "$CTL" GLOBAL 0 ;;
+  inject)   "$INJ" "$1" ;;
+  remove)   "$INJ" "$1" remove ;;
+  log)      tail -n "${1:-50}" "$DLOG" 2>/dev/null ;;
+  service)  sh "$SVC" "$1" ;;
+  inject-all) ensure_daemon; "$CTL" INJECT_ALL ;;
+  *) echo "unknown command: $cmd (try: jxp help)"; exit 1 ;;
+esac

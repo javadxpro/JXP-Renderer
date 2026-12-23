@@ -1,1 +1,243 @@
 # JXP-Renderer
+
+Per-app graphics optimisation for rooted Android — delivered as a Magisk module.
+
+A small native **EGL/Vulkan shim** is injected into the apps you choose. It
+forwards every call to the real driver and only intercepts the present path, so
+you get:
+
+| Feature | What it does |
+|---|---|
+| **Frame pacing** | throttles `eglSwapBuffers` / `vkQueuePresentKHR` to a fixed target (30–120 fps) instead of the driver's default |
+| **Resolution scaling** | shrinks the app's own render buffers (`ANativeWindow_setBuffersGeometry`); the compositor upscales back to panel size — cheaper fragment work |
+| **Sharpen (experimental)** | GLES3 unsharp-mask pass at present time; auto-disables itself if the driver rejects it |
+
+Plus a **native manager daemon**, a **CLI** (`jxp`), and a **Magisk WebUI** to
+drive it.
+
+> **Scope:** frame pacing, internal resolution scaling and sharpening. It does
+> not touch game data, memory or network state — it only changes how frames are
+> presented and rendered, and only inside apps you explicitly enable.
+
+---
+
+## How it works
+
+```
+  ┌──────────── app process ─────────────┐
+  │  game / app                          │
+  │     │  dlopen("libEGL.so")           │
+  │     ▼                                │
+  │  [ libEGL.so ]  ← our shim           │  ← injected into the app's own
+  │     │  forwards everything else      │     nativeLibraryDir only
+  │     ▼                                │
+  │  /system/lib64/libEGL.so (real)      │
+  └──────────────────────────────────────┘
+              ▲
+              │ reads config.json (mtime+size hot reload, ≤4 checks/sec)
+  ┌───────────┴───────────┐
+  │  jxp-mgr (root daemon)│ ← single writer of the config, does injection
+  └───────────────────────┘
+        ▲                ▲
+        │ @jxp_renderer  │ shell_exec
+   [ jxp CLI ]      [ Magisk WebUI ]
+```
+
+**Why it is safe:**
+
+* The shim is copied into the **target app's own lib directory**, never over
+  `/system/lib64/libEGL.so`. If the shim misbehaves, only that one app is
+  affected — `system_server` and `SurfaceFlinger` keep running, so there is no
+  bootloop path.
+* Every unintercepted symbol is forwarded to the **real driver loaded by
+  absolute path**, so the graphics stack keeps working.
+* Uninstalling removes the shim from every configured app. Nothing on the
+  system image was ever modified.
+
+---
+
+## Requirements
+
+* Android 8.0+ (`minSdk 26`), Magisk 24+
+* arm64 or armv7 device (built for both)
+* Root (Magisk)
+
+---
+
+## Install
+
+1. Build (or grab the artifact from GitHub Actions — see below) →
+   `JXP-Renderer-vX.Y.Z.zip`
+2. Magisk app → Modules → *Install from storage* → reboot
+3. Magisk app → JXP Renderer (WebUI) **or** in a root shell:
+
+```sh
+su -c 'jxp help'
+```
+
+---
+
+## Usage
+
+### WebUI
+
+Magisk → Modules → **JXP Renderer**. Add an app (start typing the package name),
+then toggle and tune each feature per app.
+
+### CLI
+
+```sh
+jxp status                    # daemon + configured targets
+jxp packages                  # list installed packages
+jxp enable  com.tencent.ig    # add target + inject the shim
+jxp fps     com.tencent.ig 60 # frame pacing target
+jxp scale   com.tencent.ig 0.75
+jxp sharpen com.tencent.ig 0.4
+jxp reset   com.tencent.ig    # drop all settings for a package
+jxp disable com.tencent.ig    # turn off without removing config
+jxp inject  com.tencent.ig    # re-inject the shim
+jxp remove  com.tencent.ig    # remove the shim from the app
+jxp on | off                  # global master switch
+jxp config                    # dump the config JSON
+jxp log [n]                   # daemon log
+jxp service restart           # restart the daemon
+```
+
+Restart the app (force-stop it) after enabling a target for the first time —
+the shim is loaded at process start. `jxp enable` does this for you.
+
+App **updates** wipe the app's native library directory, so the module runs a
+small watcher (`jxp-watch.sh`) that notices package changes and re-injects the
+shim automatically (log: `/data/local/tmp/jxp_renderer/watch.log`).
+
+---
+
+## Configuration
+
+`/data/local/tmp/jxp_renderer/config.json` (owned by the daemon; edit it through
+the CLI/WebUI, or restart the daemon after manual edits):
+
+```jsonc
+{
+  "version": 1,
+  "global": { "enabled": true, "log_level": 1 },
+  "defaults": {
+    "frame_pacing":     { "enabled": false, "target_fps": 60 },
+    "resolution_scale": { "enabled": false, "scale": 0.75 },
+    "postfx":           { "enabled": false, "sharpen": 0.4, "upscale": false }
+  },
+  "targets": {
+    "com.tencent.ig": {
+      "enabled": true,
+      "frame_pacing":     { "enabled": true, "target_fps": 60 },
+      "resolution_scale": { "enabled": true, "scale": 0.75 },
+      "postfx":           { "enabled": true, "sharpen": 0.35 }
+    }
+  }
+}
+```
+
+Rules:
+
+* a package **not listed** (or with `"enabled": false`) runs in **pure passthrough**
+* a target with **no enabled feature** also passes through
+* `defaults` are inherited when a target omits a feature
+* `scale` is clamped to **0.25 – 1.0**, `sharpen` to **0.0 – 1.0**
+* `global.enabled: false` disables everything at once
+
+---
+
+## Building
+
+### Locally (needs an NDK)
+
+```sh
+export ANDROID_NDK_HOME=/path/to/ndk
+scripts/build.sh              # compiles arm64+armv7 and writes dist/*.zip
+```
+
+### Without an NDK — tests only
+
+```sh
+scripts/build.sh --host       # compiles the shim for Linux and runs the tests
+```
+
+### GitHub Actions
+
+`.github/workflows/build.yml` runs on every push:
+
+1. **host-tests** — regenerates the trampolines (fails if they are stale), runs
+   the shim behavioural suite, compiles the daemon and smoke-tests its protocol,
+   syntax-checks the PHP and shell scripts
+2. **build-module** — installs the NDK, builds `arm64-v8a` + `armeabi-v7a`,
+   verifies the exported entry points, and uploads the flashable zip as an
+   artifact (attached to the release on `v*` tags)
+
+So: push the branch, open the *Actions* tab, download `JXP-Renderer-module`.
+
+---
+
+## Repository layout
+
+```
+native/
+  include/jxp_common.h      shared types, logging, config paths
+  src/common/               minimal JSON parser + config resolver
+  src/shim/                 the shim: EGL/Vulkan interception + trampolines
+  src/mgr/                  jxp-mgr (daemon) and jxp-ctl (client)
+  tools/                    trampoline + export-map generators, export lists
+  shaders/                  GLSL for the experimental post-fx
+  tests/                    host-side behavioural test suite (no NDK needed)
+module/                     the Magisk module itself
+  bin/                      jxp CLI, daemon control, injection
+  webroot/                  WebUI (HTML/CSS/JS + PHP bridge)
+scripts/                    build + packaging
+.github/workflows/          CI
+```
+
+---
+
+## Testing
+
+`native/tests` exercises the **real** shim on a normal Linux box by preloading
+it in front of a fake `libEGL.so` / `libandroid.so`:
+
+```sh
+make -C native/tests check
+```
+
+covered: forwarding of every trampoline, per-package resolution
+(active / passthrough / disabled / clamping), frame-pacing accuracy,
+resolution scaling through `ANativeWindow_setBuffersGeometry`, config hot
+reload, and survival of malformed or missing config.
+
+---
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| nothing changes in the app | the app must be **force-stopped** and restarted after `jxp enable` |
+| `jxp: daemon not running` | `su -c 'sh /data/adb/modules/jxp_renderer/bin/jxp-service.sh start'` |
+| app crashes on launch | `jxp remove <pkg>` (or uninstall the module); the crash is confined to that app |
+| scaling has no effect | check `logcat -s JXP-Renderer`; some games re-create their window and need `jxp inject <pkg>` again |
+| settings reset after a game update | the watcher re-injects within ~90s; force it with `jxp inject <pkg>` |
+| Vulkan game ignores settings | the app may not go through `vkGetDeviceProcAddr`; report the game and we can extend the interception |
+
+Logs: `su -c 'jxp log'`, `logcat -s JXP-Renderer`.
+
+---
+
+## Notes on safety
+
+* Injection is **per app**, into that app's own directory. Nothing global is
+  replaced.
+* The shim forwards to the real driver by absolute path; if it cannot resolve
+  the driver it returns neutral values instead of crashing.
+* Post-fx is disabled automatically on the first GL error, so a driver quirk
+  cannot wedge an app.
+* `uninstall.sh` removes every injected copy and stops the daemon.
+
+## License
+
+Apache-2.0.
