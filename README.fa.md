@@ -40,13 +40,18 @@
 
 ## نصب
 
-۱. ماژول را بساز (یا از artifact گیت‌هاب اکشنز بگیر) → `JXP-Renderer-vX.Y.Z.zip`
-۲. در اپ Magisk: Modules → *Install from storage* → ریبوت
-۳. یا WebUI: Magisk → Modules → **JXP Renderer** / یا در شل روت:
+**زیپ آماده‌ی نصب:** فایل `JXP-Renderer-v0.1.0.zip` را از
+[آخرین ریلیز](../../releases/latest) بگیر — توسط CI برای هر دو معماری
+`arm64-v8a` و `armeabi-v7a` ساخته و بررسی شده است.
+
+۱. در اپ Magisk: Modules → *Install from storage* → انتخاب زیپ → ریبوت
+۲. یا WebUI: Magisk → Modules → **JXP Renderer** / یا در شل روت:
 
 ```sh
 su -c 'jxp help'
 ```
+
+ساختن خودت اختیاریه — بخش [ساخت](#ساخت) را ببین.
 
 ---
 

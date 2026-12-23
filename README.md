@@ -66,14 +66,18 @@ drive it.
 
 ## Install
 
-1. Build (or grab the artifact from GitHub Actions — see below) →
-   `JXP-Renderer-vX.Y.Z.zip`
-2. Magisk app → Modules → *Install from storage* → reboot
-3. Magisk app → JXP Renderer (WebUI) **or** in a root shell:
+**Ready-made module zip:** grab `JXP-Renderer-v0.1.0.zip` from the
+[latest release](../../releases/latest) — it is built and verified by CI for
+both `arm64-v8a` and `armeabi-v7a`.
+
+1. Magisk app → Modules → *Install from storage* → pick the zip → reboot
+2. Magisk app → JXP Renderer (WebUI) **or** in a root shell:
 
 ```sh
 su -c 'jxp help'
 ```
+
+Building it yourself is optional — see [Building](#building).
 
 ---
 
@@ -164,16 +168,22 @@ scripts/build.sh --host       # compiles the shim for Linux and runs the tests
 
 ### GitHub Actions
 
-`.github/workflows/build.yml` runs on every push:
+`.github/workflows/build.yml` runs on every push and is green:
 
-1. **host-tests** — regenerates the trampolines (fails if they are stale), runs
-   the shim behavioural suite, compiles the daemon and smoke-tests its protocol,
-   syntax-checks the PHP and shell scripts
-2. **build-module** — installs the NDK, builds `arm64-v8a` + `armeabi-v7a`,
-   verifies the exported entry points, and uploads the flashable zip as an
-   artifact (attached to the release on `v*` tags)
+1. **host-tests** — regenerates the trampolines (fails if they are stale),
+   checks `Android.mk` is safe for ndk-build, runs the 13-case behavioural suite
+   (shim + config + a 41-assertion daemon protocol test), compiles the daemon
+   and smoke-tests it, drives all 16 WebUI actions through a real PHP interpreter
+   against that daemon, and syntax-checks every shell script
+2. **build-module** — installs the NDK 27.2.12479018, builds `arm64-v8a` +
+   `armeabi-v7a`, verifies the exported entry points and the ELF machine types,
+   and uploads the flashable zip (attached to the release on `v*` tags)
 
 So: push the branch, open the *Actions* tab, download `JXP-Renderer-module`.
+
+> A zip built **without** an NDK contains no binaries and will not work.
+> `scripts/build.sh` now refuses to produce one unless you pass `--zip-only`
+> or set `JXP_ALLOW_NO_BINARIES=1`.
 
 ---
 
@@ -206,10 +216,24 @@ it in front of a fake `libEGL.so` / `libandroid.so`:
 make -C native/tests check
 ```
 
-covered: forwarding of every trampoline, per-package resolution
-(active / passthrough / disabled / clamping), frame-pacing accuracy,
-resolution scaling through `ANativeWindow_setBuffersGeometry`, config hot
-reload, and survival of malformed or missing config.
+13 cases, covering:
+
+* the **shim** — forwarding of every trampoline, per-package resolution
+  (active / passthrough / disabled / clamping), frame-pacing accuracy,
+  resolution scaling through `ANativeWindow_setBuffersGeometry`, config hot
+  reload, and survival of malformed or missing config
+* the **daemon protocol** (`daemon_test.c`, 41 assertions against the real
+  daemon over its real UNIX socket) — `SET` in all three quoting styles,
+  rejection of 13 malformed package names, acceptance of legitimate ones, proof
+  that rejected names never reach the config file, and every other command
+* the **config/JSON unit tests**
+
+```sh
+php scripts/test-webui-backend.php module/webroot/backend.php /tmp/jxpweb
+```
+
+drives all 16 WebUI actions through a real PHP interpreter against a real daemon
+and checks every response, including that 7 hostile package names are rejected.
 
 ---
 
