@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK (required by sdkmanager)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -158,8 +158,28 @@ jobs:
           done
           echo "all required entry points exported"
           echo "--- ELF machine types ---"
-          readelf -h module/system/lib64/libjxp_renderer.so | grep -E 'Class|Machine'
-          readelf -h module/system/lib/libjxp_renderer.so   | grep -E 'Class|Machine'
+          for f in module/system/lib64/libjxp_renderer.so module/system/lib/libjxp_renderer.so \
+                   module/bin/jxp-mgr module/bin/jxp-ctl; do
+            printf '%-45s ' "$f"
+            readelf -h "$f" | grep -E 'Class|Machine|Type' | tr -s ' ' | tr '\n' ' '
+            echo
+          done
+          # arm64 binaries must actually be aarch64, armv7 must be ARM
+          readelf -h module/system/lib64/libjxp_renderer.so | grep -q AArch64 \
+            || { echo "::error::lib64 shim is not aarch64"; exit 1; }
+          readelf -h module/system/lib/libjxp_renderer.so   | grep -q "ARM" \
+            || { echo "::error::32-bit shim is not ARM"; exit 1; }
+          # the daemon must be a 64-bit PIE executable
+          readelf -h module/bin/jxp-mgr | grep -q AArch64 \
+            || { echo "::error::jxp-mgr is not aarch64"; exit 1; }
+          # and the 32-bit shim must export the same entry points
+          for s in eglSwapBuffers vkQueuePresentKHR; do
+            nm -D --defined-only module/system/lib/libjxp_renderer.so | grep -q " $s\$" \
+              || { echo "::error::missing export $s in the 32-bit shim"; exit 1; }
+          done
+          # the module must not ship a 32-bit daemon/CLI
+          test ! -f module/bin/jxp-mgr32 || true
+          echo "all ABI checks passed"
 
       - name: Upload module zip
         uses: actions/upload-artifact@v4

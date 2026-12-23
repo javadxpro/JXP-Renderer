@@ -97,6 +97,27 @@ if [ "$MODE" = "full" ] && [ -n "$NDK_BIN" ]; then
   chmod 0755 "$MODULE/bin/jxp-mgr" "$MODULE/bin/jxp-ctl" 2>/dev/null || true
 elif [ "$MODE" = "full" ]; then
   echo "!! no NDK found (set ANDROID_NDK_HOME). Building a zip WITHOUT binaries."
+  echo "!! this zip is NOT flashable — it is only useful for packaging checks."
+  MISSING_BINARIES=1
+fi
+
+# A module zip without the compiled binaries cannot work on a device. Refuse to
+# pretend otherwise unless the caller explicitly asked for a dry run.
+if [ "${MISSING_BINARIES:-0}" = "1" ] && [ "${JXP_ALLOW_NO_BINARIES:-0}" != "1" ]; then
+  echo
+  echo "ERROR: refusing to package a module without native binaries."
+  echo "       Set ANDROID_NDK_HOME (or pass --zip-only on purpose)."
+  echo "       Set JXP_ALLOW_NO_BINARIES=1 to override."
+  exit 3
+fi
+
+if [ "$MODE" = "full" ]; then
+  for f in "$MODULE/system/lib64/libjxp_renderer.so" "$MODULE/bin/jxp-mgr" "$MODULE/bin/jxp-ctl"; do
+    if [ ! -f "$f" ]; then
+      echo "ERROR: expected build output missing: $f"
+      exit 4
+    fi
+  done
 fi
 
 # ------------------------------------------------------------------- zip
