@@ -34,8 +34,29 @@
 
 #define INJECT_SH  JXP_INJECT_SH
 #define STATE_DIR  JXP_STATE_DIR_OVERRIDE
-#define CONFIG     JXP_CFG_FILE
-#define SOCK_NAME  JXP_SOCK_NAME
+
+/* Config path: the compile-time default, unless JXP_CONFIG_PATH is set in the
+ * environment. The shim already honours JXP_CONFIG_PATH, so the daemon doing
+ * the same keeps the two in step and makes the daemon testable off-device —
+ * without it there was no way to point the daemon at a scratch config. */
+static char g_config_path[512];
+
+static const char *config_path(void) {
+    const char *env = getenv(JXP_CONFIG_PATH_ENV);
+    if (env && *env) return env;
+    return JXP_CFG_FILE;
+}
+
+#define CONFIG     (config_path())
+/* Socket name, overridable at runtime so tests can run their own daemon without
+ * colliding with one already listening on @jxp_renderer. */
+static const char *sock_name(void) {
+    const char *env = getenv(JXP_SOCK_NAME_ENV);
+    if (env && *env) return env;
+    return JXP_SOCK_NAME;
+}
+
+#define SOCK_NAME  (sock_name())
 
 static volatile int g_stop = 0;
 static jxp_json_t *g_cfg = NULL;
@@ -146,6 +167,32 @@ static int next_token(char **p, char *out, size_t n) {
     return i > 0;
 }
 
+/* A package name may only contain [A-Za-z0-9._]. Anything else — shell
+ * metacharacters, spaces, quotes — is rejected here rather than being written
+ * into the config or handed to a shell script. The WebUI validates this too,
+ * but the daemon is root and must not depend on its caller doing so. */
+static int valid_pkg(const char *s) {
+    if (!s || !*s) return 0;
+    size_t n = 0;
+    for (const char *q = s; *q; q++, n++) {
+        if (n >= 160) return 0;
+        char c = *q;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                 c == ':';   /* userId-suffixed names such as com.x:remote */
+        if (!ok) return 0;
+    }
+    /* Shape rules. A real Android package name is dot-separated and each segment
+     * is non-empty and does not start with a digit; this rejects "com..x",
+     * ".com", "com." and "1com" while accepting every legitimate name. */
+    if (s[0] == '.' || s[0] == ':' || s[strlen(s) - 1] == '.') return 0;
+    if (isdigit((unsigned char)s[0])) return 0;
+    for (const char *q = s; *q && q[1]; q++)
+        if (q[0] == '.' && (q[1] == '.' || q[1] == ':')) return 0;
+    if (!strchr(s, '.')) return 0;   /* package names always have at least one dot */
+    return 1;
+}
+
 /* ----------------------------------------------------------- command reply */
 static void reply_ok(FILE *o)        { fputs("OK\n", o); }
 static void reply_err(FILE *o, const char *m) { fprintf(o, "ERR %s\n", m); }
@@ -202,7 +249,32 @@ static int handle_line(char *line, FILE *o) {
     if (strcmp(p, "GET") == 0) { jxp_json_serialize(g_cfg, o); fputc('\n', o); return 1; }
 
     if (strncmp(p, "SET ", 4) == 0) {
-        jxp_json_t *newcfg = jxp_json_parse(p + 4);
+        /* The JSON may arrive bare or wrapped in single/double quotes: the
+         * WebUI uses escapeshellarg(), and Magisk's shell layers strip or keep
+         * quotes depending on the path taken. Strip one surrounding pair if
+         * present, then parse. */
+        char payload[8192];   /* same order as the client read buffer below */
+        const char *src = p + 4;
+        while (*src && isspace((unsigned char)*src)) src++;
+        size_t sl = strlen(src);
+        int dq = 0;
+        if (sl >= 2 && src[0] == '\'' && src[sl-1] == '\'') {
+            src++; sl -= 2;                 /* 'json' — quotes removed, no escapes */
+        } else if (sl >= 2 && src[0] == '"' && src[sl-1] == '"') {
+            src++; sl -= 2; dq = 1;        /* "json" — " and \\ must be unescaped */
+        }
+        if (sl >= sizeof(payload)) { reply_err(o, "config too large"); return 1; }
+        size_t w = 0;
+        for (size_t i = 0; i < sl; i++) {
+            if (dq && src[i] == '\\' && i + 1 < sl) {
+                char nx = src[i+1];
+                if (nx == '"' || nx == '\\') { payload[w++] = nx; i++; continue; }
+            }
+            payload[w++] = src[i];
+        }
+        payload[w] = '\0';
+
+        jxp_json_t *newcfg = jxp_json_parse(payload);
         if (!newcfg || newcfg->type != JXP_JSON_OBJ) {
             if (newcfg) jxp_json_free(newcfg);
             reply_err(o, "invalid JSON object");
@@ -228,6 +300,7 @@ static int handle_line(char *line, FILE *o) {
         char pkg[192];
         char *rest = p + 7;
         if (!next_token(&rest, pkg, sizeof(pkg))) { reply_err(o, "usage: ENABLE <pkg>"); return 1; }
+        if (!valid_pkg(pkg)) { reply_err(o, "invalid package name"); return 1; }
         jxp_json_t *t = target_obj(pkg, 1);
         if (!t) { reply_err(o, "no targets map"); return 1; }
         jxp_json_obj_set_bool(t, "enabled", 1);
@@ -243,6 +316,7 @@ static int handle_line(char *line, FILE *o) {
         char pkg[192];
         char *rest = p + 8;
         if (!next_token(&rest, pkg, sizeof(pkg))) { reply_err(o, "usage: DISABLE <pkg>"); return 1; }
+        if (!valid_pkg(pkg)) { reply_err(o, "invalid package name"); return 1; }
         jxp_json_t *t = target_obj(pkg, 0);
         if (t) jxp_json_obj_set_bool(t, "enabled", 0);
         write_config_atomic();
@@ -250,7 +324,10 @@ static int handle_line(char *line, FILE *o) {
         return 1;
     }
     if (strncmp(p, "RESET ", 6) == 0) {
-        const char *pkg = p + 6;
+        char pkg[192];
+        char *rest = p + 6;
+        if (!next_token(&rest, pkg, sizeof(pkg))) { reply_err(o, "usage: RESET <pkg>"); return 1; }
+        if (!valid_pkg(pkg)) { reply_err(o, "invalid package name"); return 1; }
         jxp_json_t *targets = (jxp_json_t *)jxp_json_get(g_cfg, "targets");
         if (targets) jxp_json_obj_remove(targets, pkg);
         write_config_atomic();
@@ -261,6 +338,7 @@ static int handle_line(char *line, FILE *o) {
         char pkg[192], fps_s[32];
         char *rest = p + 4;
         if (next_token(&rest, pkg, sizeof(pkg)) && next_token(&rest, fps_s, sizeof(fps_s))) {
+            if (!valid_pkg(pkg)) { reply_err(o, "invalid package name"); return 1; }
             int fps = atoi(fps_s);
             jxp_json_t *t = target_obj(pkg, 1);
             jxp_json_obj_set_bool(t, "enabled", 1);
@@ -275,6 +353,7 @@ static int handle_line(char *line, FILE *o) {
         char pkg[192], sc_s[32];
         char *rest = p + 6;
         if (next_token(&rest, pkg, sizeof(pkg)) && next_token(&rest, sc_s, sizeof(sc_s))) {
+            if (!valid_pkg(pkg)) { reply_err(o, "invalid package name"); return 1; }
             double sc = strtod(sc_s, NULL);
             jxp_json_t *t = target_obj(pkg, 1);
             jxp_json_obj_set_bool(t, "enabled", 1);
@@ -337,6 +416,12 @@ static void serve_client(int cfd) {
 int main(void) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
+
+    /* create the directory the chosen config actually lives in */
+    const char *cfgp = config_path();
+    snprintf(g_config_path, sizeof(g_config_path), "%s", cfgp);
+    char *slash = strrchr(g_config_path, '/');
+    if (slash) { *slash = '\0'; if (*g_config_path) mkdir(g_config_path, 0755); *slash = '/'; }
 
     mkdir(STATE_DIR, 0755);
     mkdir(JXP_STATE_DIR_OVERRIDE, 0755);

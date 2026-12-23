@@ -78,7 +78,10 @@ typedef struct {
 #endif
 #define JXP_CONFIG_PATH_ENV "JXP_CONFIG_PATH"
 #define JXP_STATE_DIR  "/data/local/tmp/jxp_renderer"
-#define JXP_SOCK_NAME  "jxp_renderer"
+/* Abstract UNIX socket name. JXP_SOCK_NAME_ENV lets a test (or a second daemon on
+ * the same host) pick a different one at runtime. */
+#define JXP_SOCK_NAME     "jxp_renderer"
+#define JXP_SOCK_NAME_ENV "JXP_SOCK_NAME"
 #define JXP_VERSION    "0.1.0"
 
 #endif /* JXP_COMMON_H */

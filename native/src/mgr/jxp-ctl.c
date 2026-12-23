@@ -25,8 +25,11 @@ static int connect_mgr(void) {
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     addr.sun_path[0] = '\0';
-    strncpy(addr.sun_path + 1, JXP_SOCK_NAME, sizeof(addr.sun_path) - 2);
-    size_t alen = (size_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(JXP_SOCK_NAME));
+    /* same override the daemon honours, so a test can drive its own instance */
+    const char *sname = getenv(JXP_SOCK_NAME_ENV);
+    if (!sname || !*sname) sname = JXP_SOCK_NAME;
+    strncpy(addr.sun_path + 1, sname, sizeof(addr.sun_path) - 2);
+    size_t alen = (size_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(sname));
     if (connect(fd, (struct sockaddr *)&addr, alen) < 0) {
         close(fd);
         return -1;

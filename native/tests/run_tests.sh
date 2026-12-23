@@ -89,6 +89,49 @@ else
     echo "FAIL  alldone"; echo "$out" | sed 's/^/        /'; fail=$((fail+1))
 fi
 
+echo "== JXP-Renderer daemon protocol tests =="
+if [ -x "$BUILD/jxp-mgr" ] && [ -x "$BUILD/daemon_test" ]; then
+    SOCK="jxp_renderer_test_$$"
+    DCFG="$BUILD/state/daemon.json"
+    printf '{"version":1,"global":{"enabled":true,"log_level":1},"defaults":{},"targets":{}}' > "$DCFG"
+    mkdir -p "$BUILD/mod/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$BUILD/mod/bin/jxp-inject.sh"
+    chmod +x "$BUILD/mod/bin/jxp-inject.sh"
+
+    JXP_NO_INJECT=1 JXP_CONFIG_PATH="$DCFG" JXP_SOCK_NAME="$SOCK" \
+        setsid "$BUILD/jxp-mgr" >"$BUILD/daemon.log" 2>&1 </dev/null &
+    DPID=$!
+
+    # wait for the socket to come up (max ~2s)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if JXP_SOCK_NAME="$SOCK" "$BUILD/daemon_test" "$SOCK" >/dev/null 2>&1; then break; fi
+        sleep 0.2
+    done
+
+    out=$("$BUILD/daemon_test" "$SOCK" 2>&1)
+    rc=$?
+    echo "$out" | sed 's/^/  /'
+    if [ $rc -eq 0 ]; then
+        echo "PASS  daemon protocol"
+        pass=$((pass+1))
+    else
+        echo "FAIL  daemon protocol"
+        fail=$((fail+1))
+    fi
+
+    kill "$DPID" 2>/dev/null
+    wait "$DPID" 2>/dev/null
+    # the daemon must also honour SIGTERM
+    if kill -0 "$DPID" 2>/dev/null; then
+        echo "FAIL  daemon did not exit on SIGTERM"; fail=$((fail+1))
+        kill -9 "$DPID" 2>/dev/null
+    else
+        echo "PASS  daemon exits on SIGTERM"; pass=$((pass+1))
+    fi
+else
+    echo "SKIP  daemon protocol (binaries not built)"
+fi
+
 echo "-------------------------------------------"
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ] || exit 1

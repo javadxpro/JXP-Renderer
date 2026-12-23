@@ -24,7 +24,7 @@ SHIM_SRC := $(NATIVE)/src/shim/libjxp_renderer.c \
 
 .PHONY: all check clean trampolines
 
-all: $(BUILD)/libjxp_renderer.so $(BUILD)/lib/libEGL.so $(BUILD)/lib/libandroid.so $(BUILD)/harness $(BUILD)/config_test
+all: $(BUILD)/libjxp_renderer.so $(BUILD)/lib/libEGL.so $(BUILD)/lib/libandroid.so $(BUILD)/harness $(BUILD)/config_test $(BUILD)/jxp-mgr $(BUILD)/daemon_test
 
 $(BUILD):
 	@mkdir -p $(BUILD)/lib $(BUILD)/state
@@ -56,6 +56,23 @@ $(BUILD)/lib/libandroid.so: $(HERE)/fake_driver.c | $(BUILD)
 $(BUILD)/config_test: $(HERE)/config_test.c $(NATIVE)/src/common/json.c $(NATIVE)/src/common/config.c | $(BUILD)
 	$(CC) $(CFLAGS) -I$(NATIVE)/include -I$(NATIVE)/src/common -o $@ \
 	    $(HERE)/config_test.c $(NATIVE)/src/common/json.c $(NATIVE)/src/common/config.c
+
+# The daemon and its protocol client are built for the host too, so the command
+# handling can be tested off-device. The socket name is overridden at runtime by
+# JXP_SOCK_NAME (see jxp_common.h).
+MGR_SRC := $(NATIVE)/src/mgr/jxp-mgr.c \
+           $(NATIVE)/src/common/json.c \
+           $(NATIVE)/src/common/config.c
+
+MGR_INCS := -I$(NATIVE)/include -I$(NATIVE)/src/common -I$(NATIVE)/src/mgr \
+            -I$(HERE)/sysroot -I$(HERE)
+
+$(BUILD)/jxp-mgr: $(MGR_SRC) $(HERE)/log_stub.c | $(BUILD)
+	$(CC) $(CFLAGS) -D__ANDROID__ -DJXP_MODULE_DIR='"$(BUILD)/mod"' $(MGR_INCS) \
+	    -o $@ $(MGR_SRC) $(HERE)/log_stub.c
+
+$(BUILD)/daemon_test: $(HERE)/daemon_test.c | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $<
 
 $(BUILD)/harness: $(HERE)/shim_test.c | $(BUILD)
 	$(CC) $(CFLAGS) -I$(HERE)/sysroot -I$(NATIVE)/include -o $@ $< \
