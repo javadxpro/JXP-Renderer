@@ -34,6 +34,9 @@ jobs:
       - name: Ensure test headers
         run: bash scripts/fetch-test-headers.sh
 
+      - name: Verify Android.mk defines reach the compiler
+        run: python3 scripts/check-ndk-flags.py
+
       - name: Build + run host test suite
         run: make -C native/tests check
 

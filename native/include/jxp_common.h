@@ -7,6 +7,16 @@
 #ifndef JXP_COMMON_H
 #define JXP_COMMON_H
 
+/* Feature-test macros must be defined before any system header.
+ *
+ * bionic (and glibc) hide strdup(), st_mtim, popen() and friends unless a
+ * POSIX feature set is requested. The NDK compiles in C mode, so we ask
+ * explicitly rather than relying on the host toolchain's default
+ * (-std=gnu11 defines _GNU_SOURCE, -std=c11 does not). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 

@@ -6,6 +6,10 @@
  * set of functions to apply frame pacing, resolution scaling and (experimental)
  * post-processing. See jxp_shim.h for the architecture.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,11 +152,37 @@ static const char *config_path(void) {
     return JXP_CONFIG_PATH;
 }
 
+/* Nanosecond mtime, portably.
+ *
+ * st_mtim (POSIX 2008) is hidden unless a feature-test macro is visible at the
+ * time <sys/stat.h> is included; st_mtimespec is the classic BSD spelling.
+ * Both are detected at compile time so this builds under -std=c11, gnu11 and
+ * bionic alike. The fallback is plain seconds, which is still correct — it
+ * only makes same-second rewrites less distinguishable, and the file-size fold
+ * below covers most of those. */
+#if defined(__APPLE__)
+#define JXP_HAVE_ST_MTIMESPEC 1
+#elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L
+#define JXP_HAVE_ST_MTIM 1
+#elif defined(_GNU_SOURCE) || defined(__ANDROID__) || defined(__BIONIC__)
+#define JXP_HAVE_ST_MTIM 1
+#endif
+
+static long long mtime_ns(const struct stat *st) {
+#if defined(JXP_HAVE_ST_MTIMESPEC)
+    return (long long)st->st_mtimespec.tv_sec * 1000000000LL + (long long)st->st_mtimespec.tv_nsec;
+#elif defined(JXP_HAVE_ST_MTIM)
+    return (long long)st->st_mtime * 1000000000LL + (long long)st->st_mtim.tv_nsec;
+#else
+    return (long long)st->st_mtime * 1000000000LL;
+#endif
+}
+
 /* Returns a value that changes whenever the file is rewritten, or -1. */
 static long long config_signature(const char *path) {
     struct stat st;
     if (stat(path, &st) != 0) return -1;
-    long long sig = (long long)st.st_mtime * 1000000000LL + (long long)st.st_mtim.tv_nsec;
+    long long sig = mtime_ns(&st);
     /* fold in the size so a same-tick rewrite of different content is seen */
     sig ^= ((long long)st.st_size << 17);
     return sig;

@@ -9,6 +9,10 @@
  * It also performs per-app injection: copies libjxp_renderer.so into the
  * target package's nativeLibraryDir as libEGL.so / libvulkan.so.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
