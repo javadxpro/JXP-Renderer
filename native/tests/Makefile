@@ -24,7 +24,7 @@ SHIM_SRC := $(NATIVE)/src/shim/libjxp_renderer.c \
 
 .PHONY: all check clean trampolines
 
-all: $(BUILD)/libjxp_renderer.so $(BUILD)/lib/libEGL.so $(BUILD)/lib/libandroid.so $(BUILD)/harness $(BUILD)/config_test $(BUILD)/jxp-mgr $(BUILD)/daemon_test
+all: $(BUILD)/libjxp_renderer.so $(BUILD)/lib/libEGL.so $(BUILD)/lib/libandroid.so $(BUILD)/harness $(BUILD)/config_test $(BUILD)/jxp-mgr $(BUILD)/jxp-ctl $(BUILD)/daemon_test
 
 $(BUILD):
 	@mkdir -p $(BUILD)/lib $(BUILD)/state
@@ -70,6 +70,10 @@ MGR_INCS := -I$(NATIVE)/include -I$(NATIVE)/src/common -I$(NATIVE)/src/mgr \
 $(BUILD)/jxp-mgr: $(MGR_SRC) $(HERE)/log_stub.c | $(BUILD)
 	$(CC) $(CFLAGS) -D__ANDROID__ -DJXP_MODULE_DIR='"$(BUILD)/mod"' $(MGR_INCS) \
 	    -o $@ $(MGR_SRC) $(HERE)/log_stub.c
+
+$(BUILD)/jxp-ctl: $(NATIVE)/src/mgr/jxp-ctl.c $(HERE)/log_stub.c | $(BUILD)
+	$(CC) $(CFLAGS) -D__ANDROID__ -I$(NATIVE)/include -I$(HERE) -o $@ \
+	    $(NATIVE)/src/mgr/jxp-ctl.c $(HERE)/log_stub.c
 
 $(BUILD)/daemon_test: $(HERE)/daemon_test.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $<

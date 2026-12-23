@@ -84,55 +84,28 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends php-cli
           php -v | head -1
           php -l module/webroot/backend.php
+          php -l scripts/test-webui-backend.php
 
-          echo "--- the backend must declare every helper and action ---"
-          php -r '$src = file_get_contents("module/webroot/backend.php");
-            foreach (["sh_out","ctl","ensure_daemon","read_config","fail","valid_pkg"] as $f) {
-              if (!preg_match("/function\\s+" . $f . "\\s*\\(/", $src)) { fwrite(STDERR, "missing helper: $f\\n"); exit(1); }
-              echo "  OK helper $f\\n";
-            }
-            foreach (["status","packages","global","enable","disable","setfps","setscale",
-                      "setsharpen","reset","inject","remove","service","log","setcfg","config"] as $a) {
-              if (strpos($src, "case \'$a\':") === false) { fwrite(STDERR, "missing action: $a\\n"); exit(1); }
-              echo "  OK action $a\\n";
-            }'
-
-          echo "--- drive every action through real PHP and check the JSON ---"
+          echo "--- scratch tree with a real daemon built from this source ---"
           mkdir -p /tmp/jxpweb/mod/bin /tmp/jxpweb/state
-          cp native/tests/build/jxp-mgr  /tmp/jxpweb/mod/bin/ 2>/dev/null || true
-          cp native/tests/build/jxp-ctl  /tmp/jxpweb/mod/bin/ 2>/dev/null || true
+          cp native/tests/build/jxp-mgr /tmp/jxpweb/mod/bin/
+          cp native/tests/build/jxp-ctl /tmp/jxpweb/mod/bin/
           printf '#!/bin/sh\nexit 0\n' > /tmp/jxpweb/mod/bin/jxp-inject.sh
           printf '#!/bin/sh\nexit 0\n' > /tmp/jxpweb/mod/bin/jxp-service.sh
           chmod +x /tmp/jxpweb/mod/bin/*
-
           printf '{"version":1,"global":{"enabled":true,"log_level":1},"defaults":{},"targets":{"com.example.a":{"enabled":true,"frame_pacing":{"enabled":true,"target_fps":60}}}}' > /tmp/jxpweb/state/config.json
           printf '{"version":1,"global":{"enabled":true,"log_level":1},"defaults":{},"targets":{}}' > /tmp/jxpweb/mod/config.json
 
           sed -e "s#/data/adb/modules/jxp_renderer#/tmp/jxpweb/mod#g" -e "s#/data/local/tmp/jxp_renderer#/tmp/jxpweb/state#g" module/webroot/backend.php > /tmp/jxpweb/backend.php
 
-          if [ -x /tmp/jxpweb/mod/bin/jxp-mgr ]; then
-            JXP_NO_INJECT=1 JXP_CONFIG_PATH=/tmp/jxpweb/state/config.json JXP_SOCK_NAME=jxp_web \
-              setsid /tmp/jxpweb/mod/bin/jxp-mgr >/tmp/jxpweb/daemon.log 2>&1 </dev/null &
-            sleep 1
-          fi
+          # the daemon listens on its default socket, exactly as on a device,
+          # so the backend reaches it through the real jxp-ctl
+          JXP_NO_INJECT=1 JXP_CONFIG_PATH=/tmp/jxpweb/state/config.json setsid /tmp/jxpweb/mod/bin/jxp-mgr >/tmp/jxpweb/daemon.log 2>&1 </dev/null &
+          sleep 1
+          test "$(/tmp/jxpweb/mod/bin/jxp-ctl PING)" = "PONG"
+          echo "daemon reachable from the scratch tree"
 
-          for a in status packages global enable disable setfps setscale setsharpen reset inject remove service log setcfg config bogus; do
-            out=$(php -r '$_REQUEST["action"]=$argv[1]; $_REQUEST["pkg"]="com.example.a";
-              $_REQUEST["fps"]="60"; $_REQUEST["scale"]="0.75"; $_REQUEST["sharpen"]="0.4";
-              $_REQUEST["on"]="1"; $_REQUEST["op"]="status"; $_REQUEST["n"]="5";
-              $_REQUEST["config"]="{}";
-              include "/tmp/jxpweb/backend.php";' "$a" 2>&1) || { echo "ACTION $a FATAL: $out"; exit 1; }
-            echo "$out" | php -r '$j=json_decode(stream_get_contents(STDIN), true);
-              if (!is_array($j) || !array_key_exists("ok", $j)) { fwrite(STDERR, "bad JSON\n"); exit(1); }' \
-              || { echo "ACTION $a BAD OUTPUT: $out"; exit 1; }
-            printf '  OK %-11s %s\n' "$a" "$(echo "$out" | head -c 80)"
-          done
-
-          echo "--- a bad package name must be rejected by the backend ---"
-          out=$(php -r '$_REQUEST["action"]="enable"; $_REQUEST["pkg"]="com.x; rm -rf /"; include "/tmp/jxpweb/backend.php";')
-          echo "  -> $out"
-          echo "$out" | grep -q '"ok":false' || { echo "backend accepted a bad package name"; exit 1; }
-          echo "WebUI backend OK for every action"
+          php scripts/test-webui-backend.php module/webroot/backend.php /tmp/jxpweb
 
       - name: Shell script syntax check
         run: |
