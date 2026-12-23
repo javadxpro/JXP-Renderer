@@ -2,7 +2,6 @@
 dist/
 native/build/
 native/tests/build/
-native/tests/sysroot/
 
 # Compiled objects
 *.o
@@ -18,3 +17,6 @@ native/tests/sysroot/
 
 # Local state used by host tests
 native/tests/state/
+
+# NOTE: native/tests/sysroot/ (vendored Khronos/Android headers) IS committed on
+# purpose — the host test suite must compile without network access.

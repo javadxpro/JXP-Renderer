@@ -31,6 +31,9 @@ jobs:
           git diff --exit-code native/src/shim/gen_egl.inc native/src/shim/gen_vulkan.inc native/shim_exports.map \
             || { echo "::error::generated files are out of date — run scripts/gen-trampolines.sh and commit"; exit 1; }
 
+      - name: Ensure test headers
+        run: bash scripts/fetch-test-headers.sh
+
       - name: Build + run host test suite
         run: make -C native/tests check
 

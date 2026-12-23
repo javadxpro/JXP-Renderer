@@ -28,6 +28,7 @@ all: $(BUILD)/libjxp_renderer.so $(BUILD)/lib/libEGL.so $(BUILD)/lib/libandroid.
 
 $(BUILD):
 	@mkdir -p $(BUILD)/lib $(BUILD)/state
+	@test -f $(HERE)/sysroot/EGL/egl.h || (echo "test headers missing — running scripts/fetch-test-headers.sh"; bash $(ROOT)/scripts/fetch-test-headers.sh)
 
 # The generated .inc files are committed, so this is a no-op unless the export
 # lists changed.
