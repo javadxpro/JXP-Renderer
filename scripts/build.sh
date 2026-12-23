@@ -61,10 +61,25 @@ if [ "$MODE" = "full" ] && [ -n "$NDK_BIN" ]; then
   echo "-- ndk-build ($NDK_BIN)"
   BUILD_DIR="$NATIVE/build/ndk"
   rm -rf "$BUILD_DIR"
-  "$NDK_BIN" NDK_PROJECT_PATH="$NATIVE" NDK_OUT="$BUILD_DIR/obj" NDK_LIBS_OUT="$BUILD_DIR/libs" \
-             NDK_APPLICATION_MK="$NATIVE/Application.mk" -C "$NATIVE" \
+  echo "   NDK_PROJECT_PATH=$NATIVE"
+  echo "   APP_BUILD_SCRIPT=$NATIVE/Android.mk"
+  echo "   NDK_APPLICATION_MK=$NATIVE/Application.mk"
+  set +e
+  "$NDK_BIN" V=1 NDK_PROJECT_PATH="$NATIVE" NDK_OUT="$BUILD_DIR/obj" NDK_LIBS_OUT="$BUILD_DIR/libs" \
+             NDK_APPLICATION_MK="$NATIVE/Application.mk" \
              APP_BUILD_SCRIPT="$NATIVE/Android.mk" -j"$(nproc 2>/dev/null || echo 2)" all
+  NDK_RC=$?
+  set -e
+  if [ $NDK_RC -ne 0 ]; then
+    echo "!! ndk-build failed with exit code $NDK_RC"
+    echo "!! contents of $BUILD_DIR (if any):"
+    find "$BUILD_DIR" -maxdepth 3 2>/dev/null | head -40
+    exit $NDK_RC
+  fi
+  echo "   ndk-build OK"
 
+  echo "   produced:"
+  find "$BUILD_DIR/libs" -type f 2>/dev/null | sed 's/^/     /'
   for abi in arm64-v8a armeabi-v7a; do
     case "$abi" in
       arm64-v8a)  dest="$MODULE/system/lib64" ;;

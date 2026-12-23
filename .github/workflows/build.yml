@@ -122,7 +122,25 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip unzip python3
 
       - name: Build module
-        run: bash scripts/build.sh
+        run: |
+          set -o pipefail
+          # Keep the full output and surface the tail as an annotation, because
+          # run logs are not always reachable from every network.
+          bash scripts/build.sh 2>&1 | tee /tmp/build.log || {
+            echo "::error::build.sh failed. Last 60 lines:"
+            tail -n 60 /tmp/build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build.log
+          if-no-files-found: ignore
 
       - name: Verify artefacts
         run: |
