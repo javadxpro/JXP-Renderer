@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "global": { "enabled": true, "log_level": 1 },
+  "defaults": {
+    "frame_pacing":     { "enabled": false, "target_fps": 60 },
+    "resolution_scale": { "enabled": false, "scale": 0.75 },
+    "postfx":           { "enabled": false, "sharpen": 0.4, "upscale": false }
+  },
+  "targets": {}
+}

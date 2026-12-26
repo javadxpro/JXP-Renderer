@@ -1,0 +1,7 @@
+id=jxp_renderer
+name=JXP Renderer
+version=v0.1.0
+versionCode=100
+author=JXP
+description=Per-app EGL/Vulkan graphics shim: frame pacing, internal resolution scaling and experimental sharpening. Managed by a native daemon, a CLI and a Magisk WebUI. Ethical optimisation only.
+updateJson=

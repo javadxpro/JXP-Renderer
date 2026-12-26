@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>JXP Renderer</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="title">
+      <span class="logo">JXP</span>
+      <div>
+        <h1>Renderer</h1>
+        <p class="sub" id="subline">frame pacing · resolution scale · sharpen</p>
+      </div>
+    </div>
+    <div class="statusdot" id="statusdot" title="daemon">●</div>
+  </header>
+
+  <section class="card">
+    <div class="row between">
+      <div>
+        <h2>Master switch</h2>
+        <p class="hint" id="daemonline">daemon: …</p>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="globalToggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row gap">
+      <button class="btn ghost" id="btnRestart">Restart daemon</button>
+      <button class="btn ghost" id="btnLog">Show log</button>
+      <button class="btn ghost" id="btnConfig">Config JSON</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Add target app</h2>
+    <p class="hint">The shim is injected into this app only. System libraries are never touched.</p>
+    <div class="row gap">
+      <input id="pkgInput" list="pkgList" placeholder="com.tencent.ig" autocomplete="off" spellcheck="false">
+      <button class="btn primary" id="btnAdd">Enable</button>
+    </div>
+    <datalist id="pkgList"></datalist>
+    <p class="hint small" id="pkgHint">Loading installed packages…</p>
+  </section>
+
+  <section id="targets"></section>
+
+  <section class="card">
+    <h2>Device notes</h2>
+    <p class="hint">
+      Resolution scaling shrinks the app's render buffers; the compositor upscales
+      them back to panel size — cheaper fragment work on Adreno 640 / SD860.
+      Frame pacing throttles present() to a fixed interval. Sharpening is an
+      experimental GLES3 pass and is disabled automatically if the driver rejects it.
+    </p>
+  </section>
+
+  <pre id="modal" class="modal hidden"></pre>
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

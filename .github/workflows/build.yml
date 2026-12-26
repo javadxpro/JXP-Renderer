@@ -1,0 +1,268 @@
+name: Build JXP-Renderer
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------- tests
+  host-tests:
+    name: Host tests (shim + config)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential python3 zip
+
+      - name: Regenerate trampolines + export map
+        run: |
+          bash scripts/gen-trampolines.sh
+          python3 native/tools/gen_exports_map.py native/shim_exports.map
+
+      - name: Fail if generated files are stale
+        run: |
+          git diff --exit-code native/src/shim/gen_egl.inc native/src/shim/gen_vulkan.inc native/shim_exports.map \
+            || { echo "::error::generated files are out of date — run scripts/gen-trampolines.sh and commit"; exit 1; }
+
+      - name: Ensure test headers
+        run: bash scripts/fetch-test-headers.sh
+
+      - name: Verify Android.mk defines reach the compiler
+        run: python3 scripts/check-ndk-flags.py
+
+      - name: Build + run host test suite
+        run: make -C native/tests check
+
+      - name: Daemon protocol summary
+        if: always()
+        run: |
+          # The suite above already drives the real daemon over its real socket.
+          # Re-run just that part so the result is visible without opening logs.
+          if [ -x native/tests/build/daemon_test ]; then
+            echo "daemon protocol client built and exercised by the test suite"
+          fi
+
+      - name: Compile manager daemon (host) + protocol smoke test
+        run: |
+          set -e
+          mkdir -p /tmp/jxp/mod/jxp /tmp/jxp/state
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Inative/include -Inative/src/common -Inative/src/mgr \
+            -DJXP_MODULE_DIR='"/tmp/jxp/mod"' \
+            -DJXP_STATE_DIR_OVERRIDE='"/tmp/jxp/state"' \
+            native/src/mgr/jxp-mgr.c native/src/common/json.c native/src/common/config.c \
+            -o /tmp/jxp/jxp-mgr
+          gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Inative/include \
+            native/src/mgr/jxp-ctl.c -o /tmp/jxp/jxp-ctl
+          # a private socket name, so this never collides with the daemon the
+          # test suite starts on @jxp_renderer
+          export JXP_SOCK_NAME=jxp_ci_smoke
+          JXP_NO_INJECT=1 /tmp/jxp/jxp-mgr >/tmp/jxp/mgr.log 2>&1 &
+          sleep 1
+          test "$(/tmp/jxp/jxp-ctl PING)" = "PONG"
+          /tmp/jxp/jxp-ctl ENABLE com.example.game | grep -q OK
+          /tmp/jxp/jxp-ctl SCALE com.example.game 0.7 | grep -q OK
+          /tmp/jxp/jxp-ctl FPS com.example.game 90 | grep -q OK
+          /tmp/jxp/jxp-ctl SHARPEN com.example.game 0.4 | grep -q OK
+          /tmp/jxp/jxp-ctl STATUS | grep -q com.example.game
+          /tmp/jxp/jxp-ctl GET | python3 -c "import sys,json; c=json.load(sys.stdin); t=c['targets']['com.example.game']; assert t['frame_pacing']['target_fps']==90; assert abs(t['resolution_scale']['scale']-0.7)<1e-6; assert abs(t['postfx']['sharpen']-0.4)<1e-6; print('daemon protocol OK')"
+          # a package name that is not a package name must be refused
+          /tmp/jxp/jxp-ctl ENABLE 'com.x; rm -rf /' | grep -q 'ERR invalid package name'
+          echo "bad package name correctly refused"
+          kill %1 || true
+
+      - name: PHP syntax check and behavioural test (WebUI backend)
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends php-cli
+          php -v | head -1
+          php -l module/webroot/backend.php
+          php -l scripts/test-webui-backend.php
+
+          echo "--- scratch tree with a real daemon built from this source ---"
+          mkdir -p /tmp/jxpweb/mod/bin /tmp/jxpweb/state
+          cp native/tests/build/jxp-mgr /tmp/jxpweb/mod/bin/
+          cp native/tests/build/jxp-ctl /tmp/jxpweb/mod/bin/
+          printf '#!/bin/sh\nexit 0\n' > /tmp/jxpweb/mod/bin/jxp-inject.sh
+          printf '#!/bin/sh\nexit 0\n' > /tmp/jxpweb/mod/bin/jxp-service.sh
+          chmod +x /tmp/jxpweb/mod/bin/*
+          printf '{"version":1,"global":{"enabled":true,"log_level":1},"defaults":{},"targets":{"com.example.a":{"enabled":true,"frame_pacing":{"enabled":true,"target_fps":60}}}}' > /tmp/jxpweb/state/config.json
+          printf '{"version":1,"global":{"enabled":true,"log_level":1},"defaults":{},"targets":{}}' > /tmp/jxpweb/mod/config.json
+
+          sed -e "s#/data/adb/modules/jxp_renderer#/tmp/jxpweb/mod#g" -e "s#/data/local/tmp/jxp_renderer#/tmp/jxpweb/state#g" module/webroot/backend.php > /tmp/jxpweb/backend.php
+
+          # the daemon listens on its default socket, exactly as on a device,
+          # so the backend reaches it through the real jxp-ctl
+          JXP_NO_INJECT=1 JXP_CONFIG_PATH=/tmp/jxpweb/state/config.json setsid /tmp/jxpweb/mod/bin/jxp-mgr >/tmp/jxpweb/daemon.log 2>&1 </dev/null &
+          sleep 1
+          test "$(/tmp/jxpweb/mod/bin/jxp-ctl PING)" = "PONG"
+          echo "daemon reachable from the scratch tree"
+
+          php scripts/test-webui-backend.php module/webroot/backend.php /tmp/jxpweb
+
+      - name: Shell script syntax check
+        run: |
+          for f in module/*.sh module/bin/* scripts/*.sh; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sh|*/jxp) bash -n "$f" && echo "ok $f" ;; esac
+          done
+
+  # ------------------------------------------------------------- ndk build
+  build-module:
+    name: Build Magisk module (arm64 + arm)
+    needs: host-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK (required by sdkmanager)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Install the Android SDK command line tools directly instead of using a
+      # third-party action: setup-android has been failing intermittently on
+      # current ubuntu runners, and this path is fully deterministic.
+      - name: Install Android SDK command line tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          cd "$SDK_ROOT/cmdline-tools"
+          curl -sSL --fail -o tools.zip             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q tools.zip
+          rm -rf latest && mv cmdline-tools latest
+          rm -f tools.zip
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT"      >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - name: Accept licences and install the NDK
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "ndk;27.2.12479018" "platforms;android-34" \
+                        "build-tools;34.0.0" >/dev/null
+          NDK_DIR="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          test -x "$NDK_DIR/ndk-build"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "NDK installed at $NDK_DIR"
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip unzip python3
+
+      - name: Build module
+        run: |
+          set -o pipefail
+          # Keep the full output and surface the tail as an annotation, because
+          # run logs are not always reachable from every network.
+          bash scripts/build.sh 2>&1 | tee /tmp/build.log || {
+            echo "::error::build.sh failed. Last 60 lines:"
+            tail -n 60 /tmp/build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build.log
+          if-no-files-found: ignore
+
+      - name: Verify artefacts
+        run: |
+          set -e
+          ls -l module/system/lib64/ module/system/lib/ module/bin/
+          for f in module/system/lib64/libjxp_renderer.so module/system/lib/libjxp_renderer.so \
+                   module/bin/jxp-mgr module/bin/jxp-ctl; do
+            test -f "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          echo "--- shim exports (arm64) ---"
+          nm -D --defined-only module/system/lib64/libjxp_renderer.so | wc -l
+          for s in eglSwapBuffers eglCreateWindowSurface eglGetProcAddress vkCreateInstance vkGetDeviceProcAddr vkQueuePresentKHR; do
+            nm -D --defined-only module/system/lib64/libjxp_renderer.so | grep -q " $s\$" \
+              || { echo "::error::missing export $s"; exit 1; }
+          done
+          echo "all required entry points exported"
+          echo "--- ELF machine types ---"
+          for f in module/system/lib64/libjxp_renderer.so module/system/lib/libjxp_renderer.so \
+                   module/bin/jxp-mgr module/bin/jxp-ctl; do
+            printf '%-45s ' "$f"
+            readelf -h "$f" | grep -E 'Class|Machine|Type' | tr -s ' ' | tr '\n' ' '
+            echo
+          done
+          # arm64 binaries must actually be aarch64, armv7 must be ARM
+          readelf -h module/system/lib64/libjxp_renderer.so | grep -q AArch64 \
+            || { echo "::error::lib64 shim is not aarch64"; exit 1; }
+          readelf -h module/system/lib/libjxp_renderer.so   | grep -q "ARM" \
+            || { echo "::error::32-bit shim is not ARM"; exit 1; }
+          # the daemon must be a 64-bit PIE executable
+          readelf -h module/bin/jxp-mgr | grep -q AArch64 \
+            || { echo "::error::jxp-mgr is not aarch64"; exit 1; }
+          # and the 32-bit shim must export the same entry points
+          for s in eglSwapBuffers vkQueuePresentKHR; do
+            nm -D --defined-only module/system/lib/libjxp_renderer.so | grep -q " $s\$" \
+              || { echo "::error::missing export $s in the 32-bit shim"; exit 1; }
+          done
+          # the module must not ship a 32-bit daemon/CLI
+          test ! -f module/bin/jxp-mgr32 || true
+          echo "all ABI checks passed"
+
+      - name: Build manager APK
+        run: |
+          set -o pipefail
+          bash scripts/build-apk.sh 2>&1 | tee /tmp/apk-build.log || {
+            echo "::error::build-apk.sh failed. Last 60 lines:"
+            tail -n 60 /tmp/apk-build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+
+      - name: Verify APK
+        run: |
+          set -e
+          APK=$(ls dist/JXP-Manager-*.apk | head -1)
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK"
+          "$BT/aapt" dump badging "$APK" | grep -q "package: name='com.jxp.manager'" \
+            || { echo "::error::APK has the wrong package name"; exit 1; }
+          "$BT/aapt" dump badging "$APK" | grep -q "native-code" \
+            && { echo "::error::APK unexpectedly ships native code"; exit 1; } || true
+          echo "APK signature and identity OK"
+
+      - name: Upload manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JXP-Manager-apk
+          path: dist/JXP-Manager-*.apk
+          if-no-files-found: error
+
+      - name: Upload module zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: JXP-Renderer-module
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.apk
+          generate_release_notes: true

@@ -1,0 +1,22 @@
+# Build output
+dist/
+native/build/
+native/tests/build/
+
+# Compiled objects
+*.o
+*.so
+*.a
+*.zip
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Local state used by host tests
+native/tests/state/
+
+# NOTE: native/tests/sysroot/ (vendored Khronos/Android headers) IS committed on
+# purpose — the host test suite must compile without network access.
