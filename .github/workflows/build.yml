@@ -150,7 +150,8 @@ jobs:
           set -euo pipefail
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "ndk;27.2.12479018" >/dev/null
+          "$SDKMANAGER" --install "ndk;27.2.12479018" "platforms;android-34" \
+                        "build-tools;34.0.0" >/dev/null
           NDK_DIR="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           test -x "$NDK_DIR/ndk-build"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
@@ -220,6 +221,36 @@ jobs:
           test ! -f module/bin/jxp-mgr32 || true
           echo "all ABI checks passed"
 
+      - name: Build manager APK
+        run: |
+          set -o pipefail
+          bash scripts/build-apk.sh 2>&1 | tee /tmp/apk-build.log || {
+            echo "::error::build-apk.sh failed. Last 60 lines:"
+            tail -n 60 /tmp/apk-build.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
+
+      - name: Verify APK
+        run: |
+          set -e
+          APK=$(ls dist/JXP-Manager-*.apk | head -1)
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK"
+          "$BT/aapt" dump badging "$APK" | grep -q "package: name='com.jxp.manager'" \
+            || { echo "::error::APK has the wrong package name"; exit 1; }
+          "$BT/aapt" dump badging "$APK" | grep -q "native-code" \
+            && { echo "::error::APK unexpectedly ships native code"; exit 1; } || true
+          echo "APK signature and identity OK"
+
+      - name: Upload manager APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JXP-Manager-apk
+          path: dist/JXP-Manager-*.apk
+          if-no-files-found: error
+
       - name: Upload module zip
         uses: actions/upload-artifact@v4
         with:
@@ -231,5 +262,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*.apk
           generate_release_notes: true

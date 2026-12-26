@@ -71,11 +71,15 @@ drive it.
 both `arm64-v8a` and `armeabi-v7a`.
 
 1. Magisk app → Modules → *Install from storage* → pick the zip → reboot
-2. Magisk app → JXP Renderer (WebUI) **or** in a root shell:
+2. Magisk app → JXP Renderer (WebUI), the **JXP Manager APK**, or a root shell:
 
 ```sh
 su -c 'jxp help'
 ```
+
+The manager APK ships in the same release (`JXP-Manager-<ver>.apk`) — install
+it like any APK, grant Magisk *su* on first launch, and manage everything
+without opening Magisk.
 
 Building it yourself is optional — see [Building](#building).
 
@@ -87,6 +91,17 @@ Building it yourself is optional — see [Building](#building).
 
 Magisk → Modules → **JXP Renderer**. Add an app (start typing the package name),
 then toggle and tune each feature per app.
+
+### APK (JXP Manager)
+
+`JXP-Manager-<ver>.apk` — a tiny root front-end that drives the module's own
+`jxp-ctl` over a persistent su shell (no permissions, no network, no service).
+It shows daemon status, has an installed-apps picker with search, per-app
+sliders for frame pacing (30–120 fps), resolution scale (0.25–1.0) and
+sharpening (0–1), an on/off switch per target and a daemon-log viewer.
+It is built in CI alongside the module and carries no Gradle/AndroidX
+dependencies — `scripts/build-apk.sh` does `aapt2 → javac → d8 → zipalign →
+apksigner` directly.
 
 ### CLI
 
@@ -160,6 +175,14 @@ export ANDROID_NDK_HOME=/path/to/ndk
 scripts/build.sh              # compiles arm64+armv7 and writes dist/*.zip
 ```
 
+### APK
+
+```sh
+export ANDROID_HOME=/path/to/sdk   # platforms;android-34 + build-tools
+export JAVA_HOME=/path/to/jdk-17
+scripts/build-apk.sh               # writes dist/JXP-Manager-<ver>.apk
+```
+
 ### Without an NDK — tests only
 
 ```sh
@@ -201,6 +224,7 @@ native/
 module/                     the Magisk module itself
   bin/                      jxp CLI, daemon control, injection
   webroot/                  WebUI (HTML/CSS/JS + PHP bridge)
+apk/                        the JXP Manager APK (no Gradle; built by CI)
 scripts/                    build + packaging
 .github/workflows/          CI
 ```

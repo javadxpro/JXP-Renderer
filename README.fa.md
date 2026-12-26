@@ -45,11 +45,14 @@
 `arm64-v8a` و `armeabi-v7a` ساخته و بررسی شده است.
 
 ۱. در اپ Magisk: Modules → *Install from storage* → انتخاب زیپ → ریبوت
-۲. یا WebUI: Magisk → Modules → **JXP Renderer** / یا در شل روت:
+۲. یا WebUI: Magisk → Modules → **JXP Renderer** / یا اپلیکیشن **JXP Manager** / یا در شل روت:
 
 ```sh
 su -c 'jxp help'
 ```
+
+اپ مدیریت (`JXP-Manager-<ver>.apk`) هم در همان ریلیز هست — مثل هر APK دیگه
+نصبش کن، دفعه‌ی اول اجازه‌ی su بده در Magisk، و بدون باز کردن Magisk همه‌چیز رو مدیریت کن.
 
 ساختن خودت اختیاریه — بخش [ساخت](#ساخت) را ببین.
 
@@ -61,6 +64,16 @@ su -c 'jxp help'
 
 در اپ Magisk → Modules → **JXP Renderer**. اسم اپ را تایپ کن، بعد هر قابلیت را
 برای همان اپ روشن و تنظیم کن.
+
+### APK (JXP Manager)
+
+`JXP-Manager-<ver>.apk` — یک رابط مدیریتی سبک با دسترسی روت که خودش از طریق
+شل su دائمی با `jxp-ctl` ماژول حرف می‌زنه (بدون هیچ permission، بدون شبکه،
+بدون سرویس پس‌زمینه). وضعیت دیمون، انتخاب اپ از لیست برنامه‌های نصب‌شده با
+جستجو، اسلایدرهای هر اپ — frame pacing (۳۰–۱۲۰)، مقیاس رزولوشن (۰٫۲۵–۱) و
+sharpen (۰–۱) — کلید روشن/خاموش هر target و مشاهده‌گر لاگ دیمون داره.
+این اپ در کنار ماژول در CI بیلد می‌شه و هیچ وابستگی Gradle/AndroidX نداره —
+`scripts/build-apk.sh` مستقیم `aapt2 → javac → d8 → zipalign → apksigner` اجرا می‌کنه.
 
 ### CLI
 
@@ -138,6 +151,14 @@ scripts/build.sh              # کامپایل arm64 + armv7 و ساخت dist/*.
 
 ```sh
 scripts/build.sh --host       # شیم را برای لینوکس کامپایل و تست‌ها را اجرا می‌کند
+```
+
+### APK
+
+```sh
+export ANDROID_HOME=/path/to/sdk   # platforms;android-34 + build-tools
+export JAVA_HOME=/path/to/jdk-17
+scripts/build-apk.sh               # خروجی: dist/JXP-Manager-<ver>.apk
 ```
 
 ### گیت‌هاب اکشنز
